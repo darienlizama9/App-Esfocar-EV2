@@ -22,5 +22,7 @@ data class Rubrica(
     val puntaje1: Double = 0.0,
     val puntaje2: Double = 0.0,
     val puntaje3: Double = 0.0,
-    val puntaje4: Double = 0.0
+    val puntaje4: Double = 0.0,
+    val rutaPdfRubrica: String = "",
+    val nombrePdfRubrica: String = ""
 )

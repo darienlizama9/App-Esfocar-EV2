@@ -4,9 +4,8 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
-import kotlinx.coroutines.launch
 
-@Database(entities = [Usuario::class, Rubrica::class, Documento::class], version = 3, exportSchema = false)
+@Database(entities = [Usuario::class, Rubrica::class, Documento::class], version = 5, exportSchema = false)
 abstract class EsfocarDatabase : RoomDatabase() {
 
     abstract fun usuarioDao(): UsuarioDao
@@ -28,19 +27,10 @@ abstract class EsfocarDatabase : RoomDatabase() {
                     .addCallback(object : RoomDatabase.Callback() {
                         override fun onCreate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
                             super.onCreate(db)
-                            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
-                                val adminPorDefecto = Usuario(
-                                    nombre = "Jefe",
-                                    apellido = "Instructor",
-                                    fechaNacimiento = "01/01/1980",
-                                    correo = "admin@esfocar.cl",
-                                    contrasena = "123456",
-                                    rol = "Admin",
-                                    cuentaActiva = true,
-                                    rut = "11111111-1"
-                                )
-                                INSTANCE?.usuarioDao()?.registrarUsuario(adminPorDefecto)
-                            }
+                            db.execSQL(
+                                "INSERT OR REPLACE INTO usuarios (nombre, apellido, fechaNacimiento, correo, contrasena, rol, cuentaActiva, rut, pendienteSincronizar) " +
+                                "VALUES ('Jefe', 'Instructor', '01/01/1980', 'admin@esfocar.cl', '123456', 'Admin', 1, '11111111-1', 0)"
+                            )
                         }
                     })
                     .build()

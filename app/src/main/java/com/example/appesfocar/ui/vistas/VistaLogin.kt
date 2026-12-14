@@ -80,6 +80,12 @@ fun VistaLogin(
     var passwordVisible by remember { mutableStateOf(false) }
     var cargando by remember { mutableStateOf(false) }
 
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        withContext(Dispatchers.IO) {
+            repository.sincronizarUsuariosPendientes()
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()

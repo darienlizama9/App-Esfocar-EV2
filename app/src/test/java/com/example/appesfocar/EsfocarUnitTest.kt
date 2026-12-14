@@ -32,6 +32,7 @@ class EsfocarUnitTest {
     fun testNormalizacionYValidacionRutChileno() {
         assertEquals("12345678-9", normalizarRut(" 12.345.678-9 "))
         assertEquals("9876543-K", normalizarRut("9876543k"))
+        assertEquals("12345678-9", normalizarRut("123456789"))
         assertTrue(esRutValido("12345678-9"))
         assertTrue(esRutValido("12345678k"))
         assertTrue(esRutValido("9876543-K"))

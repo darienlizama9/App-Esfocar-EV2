@@ -1,6 +1,12 @@
 package com.example.appesfocar.ui.vistas
 
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.provider.OpenableColumns
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -37,9 +43,11 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.RateReview
 import androidx.compose.material.icons.filled.Rule
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -50,6 +58,8 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -85,6 +95,7 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
@@ -105,6 +116,28 @@ import kotlinx.coroutines.withContext
 import java.math.BigDecimal
 import java.math.RoundingMode
 import java.util.Locale
+
+private fun obtenerNombreRealArchivo(context: Context, uri: Uri): String {
+    var nombre = ""
+    if (uri.scheme == "content") {
+        try {
+            val cursor = context.contentResolver.query(uri, null, null, null, null)
+            cursor?.use {
+                if (it.moveToFirst()) {
+                    val index = it.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (index != -1) {
+                        nombre = it.getString(index)
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+    }
+    if (nombre.isBlank()) {
+        nombre = uri.lastPathSegment?.substringAfterLast('/') ?: "Rubrica_PDF.pdf"
+    }
+    return nombre
+}
 
 private enum class NivelLogro(
     val sigla: String,
@@ -192,7 +225,7 @@ private fun PlantillaRubricaUI.aDto(): PlantillaRubricaDto {
     val c1 = criterios.getOrNull(0)?.nombre ?: "1. Criterio 1"
     val c2 = criterios.getOrNull(1)?.nombre ?: "2. Criterio 2"
     val c3 = criterios.getOrNull(2)?.nombre ?: "3. Criterio 3"
-    val c4 = criterios.getOrNull(4)?.nombre ?: "4. Criterio 4"
+    val c4 = criterios.getOrNull(3)?.nombre ?: "4. Criterio 4"
     val maxPts = (criterios.size * 4).toDouble()
     return PlantillaRubricaDto(
         id = if (id > 0) id.toLong() else null,
@@ -311,7 +344,7 @@ fun VistaRubricas() {
 
     fun recargarPlantillas() {
         coroutineScope.launch(Dispatchers.IO) {
-            val (mapeadas, deServidor) = try {
+            val (mapeadas, _) = try {
                 val resp = RetrofitClient.apiService.obtenerPlantillasRubrica()
                 if (resp.isSuccessful && resp.body() != null) {
                     val dtos = resp.body()!!
@@ -475,6 +508,27 @@ private fun FormularioEvaluacionNiveles(
     val plantillaSeleccionada = plantillas.find { it.id == selectedPlantillaId } ?: plantillas.first()
     var menuPlantillaExpandido by remember { mutableStateOf(false) }
 
+    var evaluarConPdf by remember { mutableStateOf(false) }
+    var uriPdfSeleccionado by remember { mutableStateOf<Uri?>(null) }
+    var nombrePdfSeleccionado by remember { mutableStateOf("") }
+    var notaPdfIngresada by remember { mutableStateOf("") }
+
+    val selectorPdfRubrica = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            try {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            } catch (_: Exception) {
+            }
+            uriPdfSeleccionado = uri
+            nombrePdfSeleccionado = obtenerNombreRealArchivo(context, uri)
+        }
+    }
+
     var nombreAlumno by remember { mutableStateOf("") }
     var apellidoAlumno by remember { mutableStateOf("") }
     var rutAlumno by remember { mutableStateOf("") }
@@ -514,13 +568,18 @@ private fun FormularioEvaluacionNiveles(
     }
 
     val notaAnimada by animateFloatAsState(
-        targetValue = notaCalculada.toFloat(),
+        targetValue = if (evaluarConPdf) {
+            (notaPdfIngresada.replace(',', '.').toFloatOrNull() ?: 1.0f).coerceIn(1.0f, 7.0f)
+        } else {
+            notaCalculada.toFloat()
+        },
         animationSpec = tween(350),
         label = "nota_niveles"
     )
 
     val colorBadge by animateColorAsState(
         targetValue = when {
+            evaluarConPdf -> if ((notaPdfIngresada.replace(',', '.').toDoubleOrNull() ?: 1.0) >= 4.0) Color(0xFF1B5E20) else Color(0xFFC62828)
             criteriosEvaluadosCount == 0 -> Color(0xFF455A64)
             notaCalculada >= 4.0 -> Color(0xFF1B5E20)
             else -> Color(0xFFC62828)
@@ -541,6 +600,33 @@ private fun FormularioEvaluacionNiveles(
             .padding(16.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
+        // Selector de Modalidad (Rúbrica Creada vs PDF)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            FilterChip(
+                selected = !evaluarConPdf,
+                onClick = { evaluarConPdf = false },
+                label = { Text("Rúbrica Creada (Niveles)") },
+                colors = FilterChipDefaults.filterChipColors(
+                    selectedContainerColor = Color(0xFF1B5E20),
+                    selectedLabelColor = Color.White
+                )
+            )
+            FilterChip(
+                selected = evaluarConPdf,
+                onClick = { evaluarConPdf = true },
+                label = { Text("Evaluar con Rúbrica PDF") },
+                colors = FilterChipDefaults.filterChipColors(
+                    selectedContainerColor = Color(0xFF1B5E20),
+                    selectedLabelColor = Color.White
+                )
+            )
+        }
+
         // Marcador Superior en Tiempo Real
         Card(
             modifier = Modifier
@@ -559,14 +645,16 @@ private fun FormularioEvaluacionNiveles(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "PUNTAJE Y NOTA EN VIVO",
+                        text = if (evaluarConPdf) "EVALUACIÓN MEDIANTE RÚBRICA PDF" else "PUNTAJE Y NOTA EN VIVO",
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                         color = Color.White.copy(alpha = 0.85f),
                         letterSpacing = 1.sp
                     )
                     Text(
-                        text = if (criteriosEvaluadosCount == 0) {
+                        text = if (evaluarConPdf) {
+                            if (nombrePdfSeleccionado.isNotBlank()) "Archivo: $nombrePdfSeleccionado" else "Adjunta el archivo PDF de la rúbrica"
+                        } else if (criteriosEvaluadosCount == 0) {
                             "Selecciona niveles (0/${plantillaSeleccionada.criterios.size})"
                         } else {
                             "$puntosObtenidos / $puntajeMaximo pts • ${if (notaCalculada >= 4.0) "APROBADO" else "REPROBADO"}"
@@ -575,12 +663,6 @@ private fun FormularioEvaluacionNiveles(
                         fontWeight = FontWeight.Bold,
                         color = Color.White,
                         modifier = Modifier.padding(top = 4.dp)
-                    )
-                    Text(
-                        text = "Toca un nivel para ver su descriptor de evaluación",
-                        fontSize = 11.sp,
-                        color = Color.White.copy(alpha = 0.8f),
-                        modifier = Modifier.padding(top = 2.dp)
                     )
                 }
 
@@ -599,7 +681,7 @@ private fun FormularioEvaluacionNiveles(
             }
         }
 
-        // 1. Selección de Rúbrica + Datos del Alumno
+        // 1. Datos del Alumno y Selección de Rúbrica/PDF
         Card(
             modifier = Modifier
                 .fillMaxWidth()
@@ -610,52 +692,96 @@ private fun FormularioEvaluacionNiveles(
         ) {
             Column(modifier = Modifier.padding(16.dp)) {
                 Text(
-                    text = "1. Seleccionar Rúbrica y Estudiante",
+                    text = if (evaluarConPdf) "1. Adjuntar Rúbrica PDF y Datos del Estudiante" else "1. Seleccionar Rúbrica y Estudiante",
                     fontWeight = FontWeight.Bold,
                     color = Color(0xFF1B5E20),
                     modifier = Modifier.padding(bottom = 10.dp)
                 )
 
-                ExposedDropdownMenuBox(
-                    expanded = menuPlantillaExpandido,
-                    onExpandedChange = {
-                        focusManager.clearFocus()
-                        keyboardController?.hide()
-                        menuPlantillaExpandido = it
-                    },
-                    modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp)
-                ) {
-                    OutlinedTextField(
-                        value = plantillaSeleccionada.titulo,
-                        onValueChange = {},
-                        readOnly = true,
-                        label = { Text("Rúbrica a Aplicar") },
-                        trailingIcon = {
-                            ExposedDropdownMenuDefaults.TrailingIcon(expanded = menuPlantillaExpandido)
-                        },
+                if (evaluarConPdf) {
+                    Surface(
                         modifier = Modifier
-                            .menuAnchor(MenuAnchorType.PrimaryNotEditable, enabled = true)
-                            .fillMaxWidth(),
-                        singleLine = true
-                    )
-
-                    ExposedDropdownMenu(
-                        expanded = menuPlantillaExpandido,
-                        onDismissRequest = { menuPlantillaExpandido = false }
+                            .fillMaxWidth()
+                            .padding(bottom = 12.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        color = Color(0xFFE8F5E9),
+                        border = BorderStroke(1.dp, Color(0xFFA5D6A7))
                     ) {
-                        plantillas.forEach { plantilla ->
-                            DropdownMenuItem(
-                                text = {
-                                    Column {
-                                        Text(plantilla.titulo, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                                        Text(plantilla.descripcion, fontSize = 11.sp, color = Color.Gray)
-                                    }
-                                },
-                                onClick = {
-                                    selectedPlantillaId = plantilla.id
-                                    menuPlantillaExpandido = false
-                                }
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Icon(Icons.Default.PictureAsPdf, contentDescription = null, tint = Color(0xFF1B5E20), modifier = Modifier.size(32.dp))
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = if (nombrePdfSeleccionado.isNotBlank()) nombrePdfSeleccionado else "Ningún archivo PDF seleccionado",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp,
+                                color = Color(0xFF1B5E20)
                             )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Button(
+                                onClick = { selectorPdfRubrica.launch(arrayOf("application/pdf")) },
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1B5E20))
+                            ) {
+                                Icon(Icons.Default.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(if (nombrePdfSeleccionado.isBlank()) "SELECCIONAR RÚBRICA PDF" else "CAMBIAR ARCHIVO PDF", fontSize = 12.sp)
+                            }
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = notaPdfIngresada,
+                        onValueChange = { notaPdfIngresada = it },
+                        label = { Text("Nota de Evaluación PDF (Escala 1.0 a 7.0)") },
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next)
+                    )
+                } else {
+                    ExposedDropdownMenuBox(
+                        expanded = menuPlantillaExpandido,
+                        onExpandedChange = {
+                            focusManager.clearFocus()
+                            keyboardController?.hide()
+                            menuPlantillaExpandido = it
+                        },
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = plantillaSeleccionada.titulo,
+                            onValueChange = {},
+                            readOnly = true,
+                            label = { Text("Rúbrica a Aplicar") },
+                            trailingIcon = {
+                                ExposedDropdownMenuDefaults.TrailingIcon(expanded = menuPlantillaExpandido)
+                            },
+                            modifier = Modifier
+                                .menuAnchor(MenuAnchorType.PrimaryNotEditable, enabled = true)
+                                .fillMaxWidth(),
+                            singleLine = true
+                        )
+
+                        ExposedDropdownMenu(
+                            expanded = menuPlantillaExpandido,
+                            onDismissRequest = { menuPlantillaExpandido = false }
+                        ) {
+                            plantillas.forEach { plantilla ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Column {
+                                            Text(plantilla.titulo, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                            Text(plantilla.descripcion, fontSize = 11.sp, color = Color.Gray)
+                                        }
+                                    },
+                                    onClick = {
+                                        selectedPlantillaId = plantilla.id
+                                        menuPlantillaExpandido = false
+                                    }
+                                )
+                            }
                         }
                     }
                 }
@@ -754,147 +880,147 @@ private fun FormularioEvaluacionNiveles(
             }
         }
 
-        // 2. Evaluación por Niveles de Logro con Descriptor Explicativo
-        Text(
-            text = "2. Marcar Nivel de Logro por Criterio",
-            fontWeight = FontWeight.Bold,
-            color = Color(0xFF1B5E20),
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(bottom = 10.dp)
-        )
-
-        plantillaSeleccionada.criterios.forEachIndexed { index, criterioObj ->
-            val nivelActual = seleccionesNiveles.getOrNull(index)
-
-            Card(
+        // 2. Evaluación por Niveles de Logro (solo en modo Creada)
+        if (!evaluarConPdf) {
+            Text(
+                text = "2. Marcar Nivel de Logro por Criterio",
+                fontWeight = FontWeight.Bold,
+                color = Color(0xFF1B5E20),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(bottom = 12.dp),
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = Color.White),
-                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
-            ) {
-                Column(modifier = Modifier.padding(14.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = criterioObj.nombre,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 14.sp,
-                            color = Color.Black,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = (nivelActual?.color ?: Color.Gray).copy(alpha = 0.14f)
+                    .padding(bottom = 10.dp)
+            )
+
+            plantillaSeleccionada.criterios.forEachIndexed { index, criterioObj ->
+                val nivelActual = seleccionesNiveles.getOrNull(index)
+
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 12.dp),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = Color.White),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+                ) {
+                    Column(modifier = Modifier.padding(14.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = if (nivelActual != null) "${nivelActual.puntos} pts" else "0/4 pts",
-                                fontSize = 12.sp,
+                                text = criterioObj.nombre,
                                 fontWeight = FontWeight.Bold,
-                                color = nivelActual?.color ?: Color.Gray,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                fontSize = 14.sp,
+                                color = Color.Black,
+                                modifier = Modifier.weight(1f)
                             )
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(10.dp))
-
-                    // 4 Botones de Nivel de Logro
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        NivelLogro.entries.forEach { nivel ->
-                            val seleccionado = nivelActual == nivel
                             Surface(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clickable {
-                                        focusManager.clearFocus()
-                                        keyboardController?.hide()
-                                        if (index < seleccionesNiveles.size) {
-                                            seleccionesNiveles[index] = nivel
-                                        }
-                                    },
-                                shape = RoundedCornerShape(10.dp),
-                                color = if (seleccionado) nivel.color else Color(0xFFF5F5F5),
-                                border = BorderStroke(
-                                    width = if (seleccionado) 1.5.dp else 1.dp,
-                                    color = if (seleccionado) nivel.color else Color(0xFFE0E0E0)
-                                )
+                                shape = RoundedCornerShape(8.dp),
+                                color = (nivelActual?.color ?: Color.Gray).copy(alpha = 0.14f)
                             ) {
-                                Column(
-                                    modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally
+                                Text(
+                                    text = if (nivelActual != null) "${nivelActual.puntos} pts" else "0/4 pts",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = nivelActual?.color ?: Color.Gray,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            NivelLogro.entries.forEach { nivel ->
+                                val seleccionado = nivelActual == nivel
+                                Surface(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clickable {
+                                            focusManager.clearFocus()
+                                            keyboardController?.hide()
+                                            if (index < seleccionesNiveles.size) {
+                                                seleccionesNiveles[index] = nivel
+                                            }
+                                        },
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (seleccionado) nivel.color else Color(0xFFF5F5F5),
+                                    border = BorderStroke(
+                                        width = if (seleccionado) 1.5.dp else 1.dp,
+                                        color = if (seleccionado) nivel.color else Color(0xFFE0E0E0)
+                                    )
                                 ) {
-                                    Text(
-                                        text = nivel.etiqueta,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (seleccionado) Color.White else Color.DarkGray,
-                                        textAlign = TextAlign.Center,
-                                        maxLines = 1
-                                    )
-                                    Text(
-                                        text = "${nivel.puntos} pts",
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = if (seleccionado) Color.White.copy(alpha = 0.9f) else nivel.color
-                                    )
+                                    Column(
+                                        modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally
+                                    ) {
+                                        Text(
+                                            text = nivel.etiqueta,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (seleccionado) Color.White else Color.DarkGray,
+                                            textAlign = TextAlign.Center,
+                                            maxLines = 1
+                                        )
+                                        Text(
+                                            text = "${nivel.puntos} pts",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (seleccionado) Color.White.copy(alpha = 0.9f) else nivel.color
+                                        )
+                                    }
                                 }
                             }
                         }
-                    }
 
-                    Spacer(modifier = Modifier.height(10.dp))
+                        Spacer(modifier = Modifier.height(10.dp))
 
-                    // Recuadro explicativo descriptor
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(10.dp),
-                        color = (nivelActual?.color ?: Color(0xFF455A64)).copy(alpha = 0.08f),
-                        border = BorderStroke(
-                            width = 1.dp,
-                            color = (nivelActual?.color ?: Color(0xFFB0BEC5)).copy(alpha = 0.35f)
-                        )
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(10.dp),
-                            verticalAlignment = Alignment.Top
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Info,
-                                contentDescription = null,
-                                tint = nivelActual?.color ?: Color(0xFF546E7A),
-                                modifier = Modifier.size(16.dp).padding(top = 2.dp)
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(10.dp),
+                            color = (nivelActual?.color ?: Color(0xFF455A64)).copy(alpha = 0.08f),
+                            border = BorderStroke(
+                                width = 1.dp,
+                                color = (nivelActual?.color ?: Color(0xFFB0BEC5)).copy(alpha = 0.35f)
                             )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Column {
-                                if (nivelActual != null) {
-                                    Text(
-                                        text = "Criterio para ${nivelActual.etiqueta} (${nivelActual.puntos} pts):",
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = nivelActual.color
-                                    )
-                                    Text(
-                                        text = criterioObj.obtenerDescriptor(nivelActual),
-                                        fontSize = 12.sp,
-                                        color = Color.DarkGray,
-                                        lineHeight = 16.sp,
-                                        modifier = Modifier.padding(top = 2.dp)
-                                    )
-                                } else {
-                                    Text(
-                                        text = "Selecciona un nivel arriba para ver el fundamento de evaluación.",
-                                        fontSize = 11.sp,
-                                        color = Color(0xFF546E7A)
-                                    )
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(10.dp),
+                                verticalAlignment = Alignment.Top
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Info,
+                                    contentDescription = null,
+                                    tint = nivelActual?.color ?: Color(0xFF546E7A),
+                                    modifier = Modifier.size(16.dp).padding(top = 2.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Column {
+                                    if (nivelActual != null) {
+                                        Text(
+                                            text = "Criterio para ${nivelActual.etiqueta} (${nivelActual.puntos} pts):",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = nivelActual.color
+                                        )
+                                        Text(
+                                            text = criterioObj.obtenerDescriptor(nivelActual),
+                                            fontSize = 12.sp,
+                                            color = Color.DarkGray,
+                                            lineHeight = 16.sp,
+                                            modifier = Modifier.padding(top = 2.dp)
+                                        )
+                                    } else {
+                                        Text(
+                                            text = "Selecciona un nivel arriba para ver el fundamento de evaluación.",
+                                            fontSize = 11.sp,
+                                            color = Color(0xFF546E7A)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -948,27 +1074,52 @@ private fun FormularioEvaluacionNiveles(
                     Toast.makeText(context, "RUT inválido. Formato esperado: 12345678-9 o 12345678-K", Toast.LENGTH_LONG).show()
                     return@Button
                 }
-                if (seleccionesNiveles.any { it == null }) {
-                    Toast.makeText(context, "Debes seleccionar el nivel de logro en todos los criterios", Toast.LENGTH_LONG).show()
-                    return@Button
-                }
 
-                val notaFinalExacta = calcularNotaDesdePuntos(puntosObtenidos, puntajeMaximo)
-                val estadoCalc = if (notaFinalExacta >= 4.0) "APROBADO" else "REPROBADO"
-                val resumenNiveles = plantillaSeleccionada.criterios.mapIndexed { idx, crit ->
-                    val niv = seleccionesNiveles[idx]!!
-                    "${crit.nombre}: ${niv.etiqueta} (${niv.puntos} pts - ${crit.obtenerDescriptor(niv)})"
-                }.joinToString(" | ")
+                val nuevaRubrica = if (evaluarConPdf) {
+                    if (nombrePdfSeleccionado.isBlank()) {
+                        Toast.makeText(context, "Debes seleccionar un archivo PDF de rúbrica", Toast.LENGTH_LONG).show()
+                        return@Button
+                    }
+                    val notaPdf = notaPdfIngresada.replace(',', '.').toDoubleOrNull()
+                    if (notaPdf == null || notaPdf !in 1.0..7.0) {
+                        Toast.makeText(context, "Ingresa una nota válida en el rango 1.0 a 7.0", Toast.LENGTH_LONG).show()
+                        return@Button
+                    }
+                    val estadoPdf = if (notaPdf >= 4.0) "APROBADO" else "REPROBADO"
+                    Rubrica(
+                        titulo = "Evaluación PDF ($nombrePdfSeleccionado) - ${nombreAlumno.trim()} ${apellidoAlumno.trim()}",
+                        tipo = "PDF: $nombrePdfSeleccionado",
+                        nota = notaPdf,
+                        feedback = comentarioProfesor.trim(),
+                        rutAlumno = normalizarRut(rutAlumno),
+                        nombreAlumno = nombreAlumno.trim(),
+                        apellidoAlumno = apellidoAlumno.trim(),
+                        tituloRubrica = "Rúbrica PDF: $nombrePdfSeleccionado",
+                        notaFinal = notaPdf,
+                        estado = estadoPdf,
+                        feedbackDocente = comentarioProfesor.trim(),
+                        rutaPdfRubrica = uriPdfSeleccionado?.toString() ?: "",
+                        nombrePdfRubrica = nombrePdfSeleccionado
+                    )
+                } else {
+                    if (seleccionesNiveles.any { it == null }) {
+                        Toast.makeText(context, "Debes seleccionar el nivel de logro en todos los criterios", Toast.LENGTH_LONG).show()
+                        return@Button
+                    }
+                    val notaFinalExacta = calcularNotaDesdePuntos(puntosObtenidos, puntajeMaximo)
+                    val estadoCalc = if (notaFinalExacta >= 4.0) "APROBADO" else "REPROBADO"
+                    val resumenNiveles = plantillaSeleccionada.criterios.mapIndexed { idx, crit ->
+                        val niv = seleccionesNiveles[idx]!!
+                        "${crit.nombre}: ${niv.etiqueta} (${niv.puntos} pts - ${crit.obtenerDescriptor(niv)})"
+                    }.joinToString(" | ")
 
-                val p1 = seleccionesNiveles.getOrNull(0)?.puntos?.toDouble() ?: 0.0
-                val p2 = seleccionesNiveles.getOrNull(1)?.puntos?.toDouble() ?: 0.0
-                val p3 = seleccionesNiveles.getOrNull(2)?.puntos?.toDouble() ?: 0.0
-                val p4 = seleccionesNiveles.getOrNull(3)?.puntos?.toDouble() ?: 0.0
-                val plantillaId = if (plantillaSeleccionada.id > 0) plantillaSeleccionada.id.toLong() else null
+                    val p1 = seleccionesNiveles.getOrNull(0)?.puntos?.toDouble() ?: 0.0
+                    val p2 = seleccionesNiveles.getOrNull(1)?.puntos?.toDouble() ?: 0.0
+                    val p3 = seleccionesNiveles.getOrNull(2)?.puntos?.toDouble() ?: 0.0
+                    val p4 = seleccionesNiveles.getOrNull(3)?.puntos?.toDouble() ?: 0.0
+                    val plantillaId = if (plantillaSeleccionada.id > 0) plantillaSeleccionada.id.toLong() else null
 
-                enviando = true
-                coroutineScope.launch(Dispatchers.IO) {
-                    val nuevaRubrica = Rubrica(
+                    Rubrica(
                         titulo = "${plantillaSeleccionada.titulo} - ${nombreAlumno.trim()} ${apellidoAlumno.trim()}",
                         tipo = "Puntaje: $puntosObtenidos/$puntajeMaximo pts",
                         nota = notaFinalExacta,
@@ -986,6 +1137,10 @@ private fun FormularioEvaluacionNiveles(
                         puntaje3 = p3,
                         puntaje4 = p4
                     )
+                }
+
+                enviando = true
+                coroutineScope.launch(Dispatchers.IO) {
                     val resultadoSync = repository.evaluarAlumno(nuevaRubrica)
                     withContext(Dispatchers.Main) {
                         enviando = false
@@ -1000,6 +1155,9 @@ private fun FormularioEvaluacionNiveles(
                         apellidoAlumno = ""
                         rutAlumno = ""
                         comentarioProfesor = ""
+                        notaPdfIngresada = ""
+                        uriPdfSeleccionado = null
+                        nombrePdfSeleccionado = ""
                         for (i in seleccionesNiveles.indices) {
                             seleccionesNiveles[i] = null
                         }
@@ -1020,7 +1178,11 @@ private fun FormularioEvaluacionNiveles(
             } else {
                 Icon(Icons.Default.CloudUpload, contentDescription = null, tint = Color.White)
                 Spacer(modifier = Modifier.width(8.dp))
-                Text("PUBLICAR EVALUACIÓN ($puntosObtenidos/$puntajeMaximo PTS)", fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    text = if (evaluarConPdf) "PUBLICAR EVALUACIÓN DESDE PDF" else "PUBLICAR EVALUACIÓN ($puntosObtenidos/$puntajeMaximo PTS)",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold
+                )
             }
         }
 

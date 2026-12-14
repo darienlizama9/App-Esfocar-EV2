@@ -67,8 +67,10 @@ import com.example.appesfocar.R
 import com.example.appesfocar.data.EsfocarDatabase
 import com.example.appesfocar.data.Usuario
 import com.example.appesfocar.repository.EsfocarRepository
+import com.example.appesfocar.repository.ResultadoSync
 import com.example.appesfocar.ui.theme.AppEsfocarTheme
 import com.example.appesfocar.ui.theme.VerdeInstitucional
+import com.example.appesfocar.util.normalizarRut
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -374,15 +376,6 @@ fun VistaRegistro(
 
                 cargando = true
                 coroutineScope.launch(Dispatchers.IO) {
-                    val usuarioExistente = db.usuarioDao().obtenerUsuarioPorCorreo(correo.trim())
-                    if (usuarioExistente != null) {
-                        withContext(Dispatchers.Main) {
-                            cargando = false
-                            Toast.makeText(context, "Este correo ya está registrado en el sistema", Toast.LENGTH_LONG).show()
-                        }
-                        return@launch
-                    }
-
                     val nuevoUsuario = Usuario(
                         nombre = nombre.trim(),
                         apellido = apellido.trim(),
@@ -391,17 +384,24 @@ fun VistaRegistro(
                         contrasena = contrasena,
                         rol = rolSeleccionado,
                         cuentaActiva = false,
-                        rut = rut.trim()
+                        rut = normalizarRut(rut)
                     )
-                    repository.registro(nuevoUsuario)
+                    val resSync = repository.registro(nuevoUsuario)
                     withContext(Dispatchers.Main) {
                         cargando = false
-                        Toast.makeText(
-                            context,
-                            "Solicitud enviada con éxito. Un administrador activará su cuenta.",
-                            Toast.LENGTH_LONG
-                        ).show()
-                        onRegistroExitoso()
+                        when (resSync) {
+                            is ResultadoSync.ExitoServidor -> {
+                                Toast.makeText(context, resSync.mensaje, Toast.LENGTH_LONG).show()
+                                onRegistroExitoso()
+                            }
+                            is ResultadoSync.GuardadoLocalOffline -> {
+                                Toast.makeText(context, resSync.mensaje, Toast.LENGTH_LONG).show()
+                                onRegistroExitoso()
+                            }
+                            is ResultadoSync.Error -> {
+                                Toast.makeText(context, resSync.mensaje, Toast.LENGTH_LONG).show()
+                            }
+                        }
                     }
                 }
             },

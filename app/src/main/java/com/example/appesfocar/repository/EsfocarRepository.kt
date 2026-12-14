@@ -15,11 +15,27 @@ class EsfocarRepository(
     private val apiService: EsfocarApiService = RetrofitClient.apiService
 ) {
     suspend fun login(correo: String, contrasena: String): Usuario? {
+        val correoNorm = correo.trim()
+        val passNorm = contrasena.trim()
+        val esAdminPorDefecto = correoNorm.equals("admin@esfocar.cl", ignoreCase = true) && passNorm == "123456"
+
+        val adminObj = Usuario(
+            nombre = "Jefe",
+            apellido = "Instructor",
+            fechaNacimiento = "01/01/1980",
+            correo = "admin@esfocar.cl",
+            contrasena = "123456",
+            rol = "Admin",
+            cuentaActiva = true,
+            rut = "11111111-1",
+            pendienteSincronizar = false
+        )
+
         return try {
             val response = apiService.login(
                 Usuario(
-                    correo = correo.trim(),
-                    contrasena = contrasena.trim(),
+                    correo = correoNorm,
+                    contrasena = passNorm,
                     nombre = "",
                     apellido = "",
                     fechaNacimiento = ""
@@ -27,36 +43,88 @@ class EsfocarRepository(
             )
             if (response.isSuccessful && response.body() != null) {
                 val usuarioRemoto = response.body()!!
-                val usuarioConRut = usuarioRemoto.copy(rut = normalizarRut(usuarioRemoto.rut))
+                val usuarioConRut = usuarioRemoto.copy(
+                    rut = normalizarRut(usuarioRemoto.rut),
+                    pendienteSincronizar = false
+                )
                 db.usuarioDao().registrarUsuario(usuarioConRut)
                 usuarioConRut
             } else {
-                db.usuarioDao().iniciarSesion(correo.trim(), contrasena.trim())
+                val local = db.usuarioDao().iniciarSesion(correoNorm, passNorm)
+                if (local == null && esAdminPorDefecto) {
+                    db.usuarioDao().registrarUsuario(adminObj)
+                    adminObj
+                } else {
+                    local
+                }
             }
         } catch (e: Exception) {
-            db.usuarioDao().iniciarSesion(correo.trim(), contrasena.trim())
+            val local = db.usuarioDao().iniciarSesion(correoNorm, passNorm)
+            if (local == null && esAdminPorDefecto) {
+                db.usuarioDao().registrarUsuario(adminObj)
+                adminObj
+            } else {
+                local
+            }
         }
     }
 
-    suspend fun registro(usuario: Usuario): Usuario {
+    suspend fun registro(usuario: Usuario): ResultadoSync<Usuario> {
+        val correoNorm = usuario.correo.trim()
+        val rutNorm = normalizarRut(usuario.rut)
         val usuarioNormalizado = usuario.copy(
-            correo = usuario.correo.trim(),
-            rut = normalizarRut(usuario.rut)
+            correo = correoNorm,
+            rut = rutNorm
         )
+
+        if (rutNorm.isNotBlank()) {
+            val existRut = db.usuarioDao().obtenerUsuarioPorRut(rutNorm)
+            if (existRut != null) {
+                return ResultadoSync.Error("El RUT ($rutNorm) ya se encuentra registrado en el sistema.", existRut)
+            }
+        }
+        val existCorreo = db.usuarioDao().obtenerUsuarioPorCorreo(correoNorm)
+        if (existCorreo != null) {
+            return ResultadoSync.Error("El correo ($correoNorm) ya se encuentra registrado en el sistema.", existCorreo)
+        }
+
         return try {
-            val response = apiService.registro(usuarioNormalizado)
+            val response = apiService.registro(usuarioNormalizado.copy(pendienteSincronizar = false))
             if (response.isSuccessful && response.body() != null) {
                 val usuarioGuardado = response.body()!!
-                val usuarioDef = usuarioGuardado.copy(rut = normalizarRut(usuarioGuardado.rut))
+                val usuarioDef = usuarioGuardado.copy(
+                    rut = normalizarRut(usuarioGuardado.rut),
+                    pendienteSincronizar = false
+                )
                 db.usuarioDao().registrarUsuario(usuarioDef)
-                usuarioDef
+                ResultadoSync.ExitoServidor(usuarioDef, "Registro exitoso en el Servidor (Render/Neon) y sincronizado en Room.")
+            } else if (response.code() == 409 || response.code() == 400) {
+                ResultadoSync.Error("El RUT o correo ingresado ya existe en el servidor (Código ${response.code()}).")
             } else {
-                db.usuarioDao().registrarUsuario(usuarioNormalizado)
-                usuarioNormalizado
+                val offlineUser = usuarioNormalizado.copy(pendienteSincronizar = true)
+                db.usuarioDao().registrarUsuario(offlineUser)
+                ResultadoSync.GuardadoLocalOffline(offlineUser, "Servidor devolvió código ${response.code()}. Registrado localmente (pendiente de sincronización).")
             }
         } catch (e: Exception) {
-            db.usuarioDao().registrarUsuario(usuarioNormalizado)
-            usuarioNormalizado
+            val offlineUser = usuarioNormalizado.copy(pendienteSincronizar = true)
+            db.usuarioDao().registrarUsuario(offlineUser)
+            ResultadoSync.GuardadoLocalOffline(offlineUser, "Modo Offline: Registrado localmente en Room (se sincronizará al volver la conexión).")
+        }
+    }
+
+    suspend fun sincronizarUsuariosPendientes() {
+        try {
+            val pendientes = db.usuarioDao().obtenerUsuariosPendientesSincronizar()
+            for (usuario in pendientes) {
+                try {
+                    val resp = apiService.registro(usuario.copy(pendienteSincronizar = false))
+                    if (resp.isSuccessful || resp.code() == 409) {
+                        db.usuarioDao().marcarUsuarioComoSincronizado(usuario.id)
+                    }
+                } catch (_: Exception) {
+                }
+            }
+        } catch (_: Exception) {
         }
     }
 
@@ -124,9 +192,14 @@ class EsfocarRepository(
 
     suspend fun evaluarAlumno(rubrica: Rubrica): ResultadoSync<Rubrica> {
         val rutNorm = normalizarRut(rubrica.rutAlumno)
+        val tipoFormateado = if (rubrica.nombrePdfRubrica.isNotBlank()) {
+            "PDF: ${rubrica.nombrePdfRubrica}"
+        } else {
+            "RUT: $rutNorm"
+        }
         val rubricaNormalizada = rubrica.copy(
             rutAlumno = rutNorm,
-            tipo = "RUT: $rutNorm"
+            tipo = tipoFormateado
         )
         val dto = rubricaNormalizada.toEvaluacionAlumnoDto()
 
